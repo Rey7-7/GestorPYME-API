@@ -22,14 +22,38 @@ namespace InventoryApi.Controllers
         //Le indicamos al metodo con async, que este metodo contiene programacion asincrona (await)
         //Usamos task para devolver un valor despues de terminar la espera, usamos _context.Productos en lugar de una lista
         //Y usamos await justo antes de recibir el valor para que no se rompa el servidor
- 
+
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<Producto>>> GetProductos()
+        public async Task<ActionResult<PaginacionRespuestaDTO<Producto>>> GetProductos(
+            [FromQuery] int pageNumber = 1,
+            [FromQuery] int pageSize = 5)
         {
-            // Usamos _context.Productos para ir a la tabla, y ToListAsync() para traer todo
-            var productos = await _context.Productos.ToListAsync();
-            
-            return Ok(productos);
+            if (pageNumber < 1) pageNumber = 1;
+            if (pageSize < 1) pageSize = 5;
+            if (pageSize > 50) pageSize = 50;
+
+            // 1. Contar cuántos productos hay en TOTAL en la base de datos (Ej. 12)
+            var totalRegistros = await _context.Productos.CountAsync();
+
+            // 2. Traer solo los productos de la página actual
+            var productos = await _context.Productos
+                .Include(p => p.Categoria)
+                .Include(p => p.Proveedor)
+                .Skip((pageNumber - 1) * pageSize)
+                .Take(pageSize)
+                .ToListAsync();
+
+            // 3. Empaquetar todo en nuestro nuevo DTO
+            var respuesta = new PaginacionRespuestaDTO<Producto>
+            {
+                PaginaActual = pageNumber,
+                TotalRegistros = totalRegistros,
+                // Ceiling redondea hacia arriba (Ej. 12 / 5 = 2.4 -> Sube a 3 páginas)
+                TotalPaginas = (int)Math.Ceiling(totalRegistros / (double)pageSize),
+                Items = productos
+            };
+
+            return Ok(respuesta);
         }
 
         [HttpPost]
@@ -39,6 +63,11 @@ namespace InventoryApi.Controllers
             if (productoDto.Nombre is null)
             {
                 return BadRequest("El nombre del producto no puede ser nulo.");
+            }
+
+            if(productoDto.CantidadEnStock <= 0)
+            {
+                return BadRequest("Debes ingresar un valor de stock positivo");
             }
 
             var nuevoProducto = new Producto
@@ -59,14 +88,17 @@ namespace InventoryApi.Controllers
         [HttpGet("{id}")]
         public async Task<ActionResult<Producto>> GetProductoById(int id)
         {
-            var buscarId = await _context.Productos.FirstOrDefaultAsync(x => x.Id == id);
+            var productoExistente = await _context.Productos
+                .Include(p => p.Categoria) // Agregas esto
+                .Include(p => p.Proveedor) // Y esto
+                .FirstOrDefaultAsync(i => i.Id == id);
 
-            if (buscarId == null)
+            if (productoExistente == null)
             {
                 return NotFound(); // Devuelve un error HTTP 404
             }
 
-            return Ok(buscarId);
+            return Ok(productoExistente);
         }
 
         //Actualizar
@@ -92,9 +124,16 @@ namespace InventoryApi.Controllers
                 return BadRequest("El nombre del producto no puede ser nulo.");
             }
 
+            if (productoActualizadoDTO.CantidadEnStock <= 0)
+            {
+                return BadRequest("Debes ingresar un valor de stock positivo");
+            }
+
             productoExistente.Nombre = productoActualizadoDTO.Nombre;
             productoExistente.Precio = productoActualizadoDTO.Precio;
             productoExistente.CantidadEnStock = productoActualizadoDTO.CantidadEnStock;
+            productoExistente.CategoriaId = productoActualizadoDTO.CategoriaId;
+            productoExistente.ProveedorId = productoActualizadoDTO.ProveedorId;
 
             await _context.SaveChangesAsync();
             return NoContent();

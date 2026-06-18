@@ -22,6 +22,8 @@ if (app.Environment.IsDevelopment())
 
 app.UseHttpsRedirection();
 
+app.UseMiddleware<InventoryApi.Middlewares.ExceptionMiddleware>();
+
 app.UseAuthorization();
 
 app.MapControllers();
