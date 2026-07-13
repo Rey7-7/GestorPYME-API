@@ -3,6 +3,9 @@ using InventoryApi.Models;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using InventoryApi.DTOs;
+using FluentValidation;
+using InventoryApi.Repotories;
+using AutoMapper;
 
 namespace InventoryApi.Controllers
 {
@@ -10,12 +13,14 @@ namespace InventoryApi.Controllers
     [ApiController]
     public class ProductosController : ControllerBase
     {
-        private readonly InventarioContext _context;
+        private readonly IProductoRepository _productoRepository;
+        private readonly IMapper _mapper;
 
-        // 2. El Constructor: .NET inyectará automáticamente la conexión a la base de datos aquí
-        public ProductosController(InventarioContext context)
+        // 2. El Constructor: .NET inyectará automáticamente la conexión a la interfaz de productoRepository
+        public ProductosController(IProductoRepository productoRepository, IMapper mapper)
         {
-            _context = context;
+            _productoRepository = productoRepository;
+            _mapper = mapper;
         }
 
         //La programacion asincrona permite recibir multiples solicitudes sin detener el servidor
@@ -23,7 +28,15 @@ namespace InventoryApi.Controllers
         //Usamos task para devolver un valor despues de terminar la espera, usamos _context.Productos en lugar de una lista
         //Y usamos await justo antes de recibir el valor para que no se rompa el servidor
 
+        /// <summary>
+        /// 
+        /// </summary>
+        /// <param name="pageNumber"></param>
+        /// <param name="pageSize"></param>
+        /// <returns></returns>
         [HttpGet]
+        [ProducesResponseType(StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status500InternalServerError)]
         public async Task<ActionResult<PaginacionRespuestaDTO<Producto>>> GetProductos(
             [FromQuery] int pageNumber = 1,
             [FromQuery] int pageSize = 5)
@@ -33,15 +46,10 @@ namespace InventoryApi.Controllers
             if (pageSize > 50) pageSize = 50;
 
             // 1. Contar cuántos productos hay en TOTAL en la base de datos (Ej. 12)
-            var totalRegistros = await _context.Productos.CountAsync();
+            var totalRegistros = await _productoRepository.GetTotalProductosAsync();
 
             // 2. Traer solo los productos de la página actual
-            var productos = await _context.Productos
-                .Include(p => p.Categoria)
-                .Include(p => p.Proveedor)
-                .Skip((pageNumber - 1) * pageSize)
-                .Take(pageSize)
-                .ToListAsync();
+            var productos = await _productoRepository.GetProductosAsync(pageNumber, pageSize);
 
             // 3. Empaquetar todo en nuestro nuevo DTO
             var respuesta = new PaginacionRespuestaDTO<Producto>
@@ -56,42 +64,45 @@ namespace InventoryApi.Controllers
             return Ok(respuesta);
         }
 
+        /// <summary>
+        /// 
+        /// </summary>
+        /// <param name="productoDto"></param>
+        /// <returns></returns>
         [HttpPost]
-        public async Task<ActionResult<Producto>> CreateProducto(ProductoCreateDTO productoDto)
+        [ProducesResponseType(StatusCodes.Status201Created)]
+        [ProducesResponseType(StatusCodes.Status400BadRequest)]
+        public async Task<ActionResult<Producto>> CreateProducto(
+            ProductoCreateDTO productoDto,
+            [FromServices] IValidator<ProductoCreateDTO> validador)
         {
-            // Validar que el nombre no sea nulo para evitar CS8601
-            if (productoDto.Nombre is null)
+            var validacion = await validador.ValidateAsync(productoDto);
+
+            if (!validacion.IsValid)
             {
-                return BadRequest("El nombre del producto no puede ser nulo.");
+                return BadRequest(validacion.Errors.Select(e => e.ErrorMessage));
             }
 
-            if(productoDto.CantidadEnStock <= 0)
-            {
-                return BadRequest("Debes ingresar un valor de stock positivo");
-            }
+            //sustituimos asignaciones manuales por mapper
+            var nuevoProducto = _mapper.Map<Producto>(productoDto);
 
-            var nuevoProducto = new Producto
-            {
-                Nombre = productoDto.Nombre,
-                Precio = productoDto.Precio,
-                CantidadEnStock = productoDto.CantidadEnStock,
-                CategoriaId = productoDto.CategoriaId,
-                ProveedorId = productoDto.ProveedorId
-            };
+            var productoCreado = await _productoRepository.AddAsync(nuevoProducto);
 
-            _context.Productos.Add(nuevoProducto);
-            await _context.SaveChangesAsync();
-
-            return CreatedAtAction(nameof(GetProductos), new { id = nuevoProducto.Id }, nuevoProducto);
+            return CreatedAtAction(nameof(GetProductoById), new { id = productoCreado.Id }, productoCreado);
         }
 
+        /// <summary>
+        /// 
+        /// </summary>
+        /// <param name="id"></param>
+        /// <returns></returns>
         [HttpGet("{id}")]
+        [ProducesResponseType(StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status500InternalServerError)]
+        [ProducesResponseType(StatusCodes.Status404NotFound)]
         public async Task<ActionResult<Producto>> GetProductoById(int id)
         {
-            var productoExistente = await _context.Productos
-                .Include(p => p.Categoria) // Agregas esto
-                .Include(p => p.Proveedor) // Y esto
-                .FirstOrDefaultAsync(i => i.Id == id);
+            var productoExistente = await _productoRepository.GetByIdAsync(id);
 
             if (productoExistente == null)
             {
@@ -101,9 +112,20 @@ namespace InventoryApi.Controllers
             return Ok(productoExistente);
         }
 
+        /// <summary>
+        /// 
+        /// </summary>
+        /// <param name="id"></param>
+        /// <param name="productoActualizadoDTO"></param>
+        /// <returns></returns>
         //Actualizar
         [HttpPut("{id}")]
-        public async Task<ActionResult> ActualizarProducto(int id, ProductoCreateDTO productoActualizadoDTO)
+        [ProducesResponseType(StatusCodes.Status400BadRequest)]
+        [ProducesResponseType(StatusCodes.Status404NotFound)]
+        [ProducesResponseType(StatusCodes.Status204NoContent)]
+        public async Task<ActionResult> ActualizarProducto(
+            int id, ProductoCreateDTO productoActualizadoDTO,
+            [FromServices] IValidator<ProductoCreateDTO> validador)
         {
             //Regla de seguridad: ¿El ID de la ruta coincide con el ID del objeto?
             //if (id != productoActualizadoDTO.Id)
@@ -111,7 +133,7 @@ namespace InventoryApi.Controllers
             //   return BadRequest();
             //}
 
-            var productoExistente = await _context.Productos.FirstOrDefaultAsync(x => x.Id == id);
+            var productoExistente = await _productoRepository.GetByIdAsync(id); 
 
             if (productoExistente == null)
             {
@@ -119,41 +141,40 @@ namespace InventoryApi.Controllers
             }
 
             // Solución: Validar que productoActualizadoDTO.Nombre no sea nulo antes de asignar
-            if (productoActualizadoDTO.Nombre is null)
+            var validacion = await validador.ValidateAsync(productoActualizadoDTO);
+
+            if (!validacion.IsValid)
             {
-                return BadRequest("El nombre del producto no puede ser nulo.");
+                return BadRequest(validacion.Errors.Select(e => e.ErrorMessage));
             }
 
-            if (productoActualizadoDTO.CantidadEnStock <= 0)
-            {
-                return BadRequest("Debes ingresar un valor de stock positivo");
-            }
+            //Le indicamos a mapper que reemplaze no que borre el objeto existente, para no perder el ID y otros campos que no se envian en el DTO
+            _mapper.Map(productoActualizadoDTO, productoExistente);
 
-            productoExistente.Nombre = productoActualizadoDTO.Nombre;
-            productoExistente.Precio = productoActualizadoDTO.Precio;
-            productoExistente.CantidadEnStock = productoActualizadoDTO.CantidadEnStock;
-            productoExistente.CategoriaId = productoActualizadoDTO.CategoriaId;
-            productoExistente.ProveedorId = productoActualizadoDTO.ProveedorId;
-
-            await _context.SaveChangesAsync();
+            await _productoRepository.UpdateAsync(productoExistente);
             return NoContent();
             
         }
 
 
-
+        /// <summary>
+        /// 
+        /// </summary>
+        /// <param name="id"></param>
+        /// <returns></returns>
         [HttpDelete("{id}")]
+        [ProducesResponseType(StatusCodes.Status204NoContent)] 
+        [ProducesResponseType(StatusCodes.Status404NotFound)]
         public async  Task<ActionResult> DeleteProducto(int id)
         {
-            var borrarId = await _context.Productos.FirstOrDefaultAsync(x => x.Id == id);
+            var borrarId = await _productoRepository.GetByIdAsync(id);
 
             if (borrarId == null)
             {
                 return NotFound();
             }
 
-            _context.Productos.Remove(borrarId);
-            await _context.SaveChangesAsync();
+            await _productoRepository.DeleteAsync(id);
             return NoContent();
         }
     }

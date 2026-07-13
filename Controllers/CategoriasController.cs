@@ -1,4 +1,7 @@
+using FluentValidation;
 using InventoryApi.Data;
+using InventoryApi.DTOs;
+using InventoryApi.Repotories;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -9,38 +12,66 @@ namespace InventoryApi.Controllers
     [ApiController]
     public class CategoriasController : ControllerBase
     {
-        private readonly InventarioContext _context;
+        private readonly ICategoriaRepository _categoriaRepository;
 
-        public CategoriasController(InventarioContext context)
+        public CategoriasController(ICategoriaRepository productoRepository)
         {
-            _context = context;
+            _categoriaRepository = productoRepository;
         }
 
+        /// <summary>
+        /// 
+        /// </summary>
+        /// <returns></returns>
         [HttpGet]
+        [ProducesResponseType(StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status500InternalServerError)]
         public async Task<ActionResult<IEnumerable<Categoria>>> GetCategorias()
         {
-            var categorias = await _context.Categorias.ToListAsync();
+            var categorias = await _categoriaRepository.GetCategoriasAsync();
             return Ok(categorias);
         }
 
+        /// <summary>
+        /// 
+        /// </summary>
+        /// <param name="categoriaDTO"></param>
+        /// <returns></returns>
         [HttpPost]
-        public async Task<ActionResult<Categoria>> CreateCategoria(CategoriaCreateDTO categoriaDTO)
+        [ProducesResponseType(StatusCodes.Status201Created)]
+        [ProducesResponseType(StatusCodes.Status400BadRequest)]
+        public async Task<ActionResult<Categoria>> CreateCategoria(
+            CategoriaCreateDTO categoriaDTO,
+            [FromServices] IValidator<CategoriaCreateDTO> validador)
         {
+            var validacion = await validador.ValidateAsync(categoriaDTO);
+
+            if (!validacion.IsValid)
+            {
+                return BadRequest(validacion.Errors.Select(e => e.ErrorMessage));
+            }
+
             var nuevaCategoria = new Categoria
             {
                 //Base de datos | Lo que llego del DTO
                 NombreCategoria = categoriaDTO.NombreCategoria,
             };
 
-            _context.Add(nuevaCategoria);
-            await _context.SaveChangesAsync();
-            return CreatedAtAction(nameof(GetCategorias), new { id = nuevaCategoria.CategoriaId }, nuevaCategoria);
+            var categoriaCreada = await _categoriaRepository.AddAsync(nuevaCategoria);
+            return CreatedAtAction(nameof(GetCategoriaById), new { id = categoriaCreada.CategoriaId }, categoriaCreada);
         }
 
+        /// <summary>
+        /// 
+        /// </summary>
+        /// <param name="id"></param>
+        /// <returns></returns>
         [HttpGet("{id}")]
+        [ProducesResponseType(StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status404NotFound)]
         public async Task<ActionResult<Categoria>> GetCategoriaById(int id)
         {
-            var categoria = await _context.Categorias.SingleOrDefaultAsync(c => c.CategoriaId == id);
+            var categoria = await _categoriaRepository.GetByIdAsync(id);
 
             if (categoria == null) 
             {
@@ -50,40 +81,62 @@ namespace InventoryApi.Controllers
             return Ok(categoria);
         }
 
+        /// <summary>
+        /// 
+        /// </summary>
+        /// <param name="id"></param>
+        /// <param name="categoriaActualizadaDTO"></param>
+        /// <returns></returns>
         [HttpPut("{id}")]
-        public async Task<ActionResult<Categoria>> ActualizarCategoria(int id, CategoriaCreateDTO categoriaActualizadaDTO)
+        [ProducesResponseType(StatusCodes.Status204NoContent)]
+        [ProducesResponseType(StatusCodes.Status404NotFound)]
+        [ProducesResponseType(StatusCodes.Status400BadRequest)]
+        public async Task<ActionResult<Categoria>> ActualizarCategoria(
+            int id, CategoriaCreateDTO categoriaActualizadaDTO,
+            [FromServices] IValidator<CategoriaCreateDTO> validador
+            )
         {
 
             // 1. Buscamos la categoría real en la base de datos usando el ID de la URL
-            var categoriaExistente = await _context.Categorias.FindAsync(id);
+            var categoriaExistente = await _categoriaRepository.GetByIdAsync(id);
 
             if (categoriaExistente == null)
             {
                 return NotFound();
             }
 
-            // 2. Mapeo Seguro: Pasamos SOLO las propiedades permitidas del DTO al modelo real
+            var validacion = await validador.ValidateAsync(categoriaActualizadaDTO);
+
+            if (!validacion.IsValid)
+            {
+                return BadRequest(validacion.Errors.Select(e => e.ErrorMessage));
+            }
+
             categoriaExistente.NombreCategoria = categoriaActualizadaDTO.NombreCategoria;
 
-            // 3. Confirmamos el UPDATE en SQL Server
-            await _context.SaveChangesAsync();
-
+            await _categoriaRepository.UpdateAsync(categoriaExistente);
             return NoContent();
         }
 
+        /// <summary>
+        /// 
+        /// </summary>
+        /// <param name="id"></param>
+        /// <returns></returns>
         [HttpDelete("{id}")]
+        [ProducesResponseType(StatusCodes.Status204NoContent)]
+        [ProducesResponseType(StatusCodes.Status404NotFound)]
         public async Task<ActionResult<Categoria>> BorrarCategoria(int id)
         {
 
-            var buscarCategoria = await _context.Categorias.FindAsync(id);
+            var buscarCategoria = await _categoriaRepository.GetByIdAsync(id);
 
             if (buscarCategoria == null)
             {
                 return NotFound();
             }
 
-            _context.Categorias.Remove(buscarCategoria);
-            await _context.SaveChangesAsync();
+            await _categoriaRepository.DeleteAsync(id);
             return NoContent();
         }
     }
